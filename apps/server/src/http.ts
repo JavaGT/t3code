@@ -1,8 +1,10 @@
+import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as Mime from "effect/http/Mime";
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   EnvironmentHttpApi,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
 } from "@t3tools/contracts";
 import { isDevProxiedPath } from "@t3tools/shared/devProxy";
 import {
@@ -57,11 +59,13 @@ import { sourceControlMediaResponse } from "./assets/sourceControlMediaResponse.
 import { statMediaFile, streamMediaFile, type OpenMediaFile } from "./assets/MediaFile.ts";
 import {
   ATTACHMENT_UPLOAD_ROUTE_PREFIX,
+  hasRoomForAttachmentUpload,
   storeAttachmentUpload,
   validateAttachmentUploadToken,
 } from "./assets/AttachmentUpload.ts";
 import * as BrowserTraceCollector from "./observability/BrowserTraceCollector.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
+import { isDirectRouteRequest } from "./auth/utils.ts";
 import { traceRelayRequest } from "./cloud/traceRelayRequest.ts";
 import {
   annotateEnvironmentRequest,
@@ -78,6 +82,7 @@ import {
   MCP_HTTP_PATH,
 } from "./httpCors.ts";
 import { matchesConditionalHeaders, matchesIfNoneMatch, weakFileEtag } from "./httpConditional.ts";
+import { allowLongUpload } from "./httpResponseErrorGuard.ts";
 import { requestUrl } from "./requestUrl.ts";
 
 const OTLP_TRACES_PROXY_PATH = "/api/observability/v1/traces";
@@ -804,6 +809,19 @@ export const layerAttachmentUploadRoute = HttpRouter.add(
       return HttpServerResponse.text("Content-Length must match the upload size.", {
         status: 400,
       });
+    }
+
+    if (claims.sizeBytes > PROVIDER_SEND_TURN_MAX_FILE_BYTES) {
+      // A relay or tunnel has its own body limit, and the bytes travel on this request.
+      if (!isDirectRouteRequest(request)) {
+        return HttpServerResponse.text("This connection accepts files up to 50 MB.", {
+          status: 413,
+        });
+      }
+      if (!(yield* hasRoomForAttachmentUpload(claims.sizeBytes))) {
+        return HttpServerResponse.text("Not enough disk space for this file.", { status: 507 });
+      }
+      allowLongUpload(NodeHttpServerRequest.toIncomingMessage(request));
     }
 
     // Keep the request stream in the route scope until the response is sent.

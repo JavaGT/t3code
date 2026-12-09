@@ -5,6 +5,7 @@ import type { ChatComposerProps } from "./ChatComposer";
 import {
   type ChatFileAttachment,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
 } from "@t3tools/contracts";
@@ -105,7 +106,10 @@ export function useComposerAttachmentIntake(input: {
     pendingInsertion?: ComposerAttachmentInsertion,
     focus?: boolean,
   ) => boolean;
-  readonly createLocalFileFallbackPathResolver?: () => ((file: File) => string | null) | null;
+  /** `replacesUpload` asks for a path only where the backend is known to share this disk. */
+  readonly createLocalFileFallbackPathResolver?: () =>
+    | ((file: File, replacesUpload: boolean) => string | null)
+    | null;
   readonly insertLocalFileFallbackPaths?: (
     entries: ReadonlyArray<LocalFilePathFallbackEntry>,
     options: {
@@ -194,7 +198,10 @@ export function useComposerAttachmentIntake(input: {
     const reattachMarkers = composerFilesRef.current.filter(composerFileNeedsReattach);
     const replacedReattachMarkerIds = new Set<string>();
     const localPathFallbacks: LocalFilePathFallbackEntry[] = [];
-    let resolveFallbackPath: ((file: File) => string | null) | null | undefined;
+    let resolveFallbackPath:
+      | ((file: File, replacesUpload: boolean) => string | null)
+      | null
+      | undefined;
     const acceptedImages: File[] = [];
     const acceptedFiles: ComposerFileAttachment[] = [];
     let error: string | null = null;
@@ -221,17 +228,6 @@ export function useComposerAttachmentIntake(input: {
               : normalizedImage !== null && file.size > MAX_COMPRESSIBLE_SOURCE_BYTES
                 ? m(msg`'${{ name: file.name }}' is too large to attach, even after compression.`)
                 : null;
-      let localFallbackPath: string | null = null;
-      if (unstageableError !== null && insertLocalFileFallbackPaths && file.size > 0) {
-        if (resolveFallbackPath === undefined) {
-          resolveFallbackPath = createLocalFileFallbackPathResolver?.() ?? null;
-        }
-        localFallbackPath = resolveFallbackPath?.(file) ?? null;
-      }
-      if (localFallbackPath !== null && unstageableError !== null) {
-        localPathFallbacks.push({ path: localFallbackPath, fallbackError: unstageableError });
-        continue;
-      }
       const matchingReattachMarker =
         attachmentKind === "file"
           ? reattachMarkers.find(
@@ -244,6 +240,26 @@ export function useComposerAttachmentIntake(input: {
                 }),
             )
           : undefined;
+      let localFallbackPath: string | null = null;
+      // A direct route would upload a file past the usual cap; its path avoids the copy. A pick
+      // that restores a needs-reattach marker uploads, or the marker would stay broken.
+      const fallbackError =
+        unstageableError ??
+        (attachmentKind === "file" &&
+        file.size > PROVIDER_SEND_TURN_MAX_FILE_BYTES &&
+        !matchingReattachMarker
+          ? fileAttachmentTooLargeMessage(file.name, PROVIDER_SEND_TURN_MAX_FILE_BYTES, m)
+          : null);
+      if (fallbackError !== null && insertLocalFileFallbackPaths && file.size > 0) {
+        if (resolveFallbackPath === undefined) {
+          resolveFallbackPath = createLocalFileFallbackPathResolver?.() ?? null;
+        }
+        localFallbackPath = resolveFallbackPath?.(file, unstageableError === null) ?? null;
+      }
+      if (localFallbackPath !== null && fallbackError !== null) {
+        localPathFallbacks.push({ path: localFallbackPath, fallbackError });
+        continue;
+      }
       if (matchingReattachMarker) {
         replacedReattachMarkerIds.add(matchingReattachMarker.id);
       }

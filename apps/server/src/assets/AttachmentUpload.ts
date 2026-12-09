@@ -143,6 +143,22 @@ export const validateAttachmentUploadToken = Effect.fn("AttachmentUpload.validat
   return claims;
 });
 
+const LARGE_UPLOAD_FREE_SPACE_RESERVE_BYTES = 1024 * 1024 * 1024;
+
+/** A send copies the upload into its thread, so a large file needs its size twice, plus a reserve. */
+export const hasRoomForAttachmentUpload = Effect.fn("AttachmentUpload.hasRoom")(function* (
+  sizeBytes: number,
+) {
+  const config = yield* ServerConfig.ServerConfig;
+  return yield* Effect.promise(() =>
+    NodeFSP.statfs(config.attachmentsDir).then(
+      (disk) => disk.bavail * disk.bsize >= sizeBytes * 2 + LARGE_UPLOAD_FREE_SPACE_RESERVE_BYTES,
+      // A file system that does not report free space must not block uploads.
+      () => true,
+    ),
+  );
+});
+
 export type StoreAttachmentUploadResult =
   | { readonly ok: true }
   | { readonly ok: false; readonly status: number; readonly detail: string };
