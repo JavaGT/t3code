@@ -42,6 +42,14 @@ export function claudeScopedWindowId(displayName: string): string {
   return `${SCOPED_WINDOW_PREFIX}${scopeToken(displayName)}`;
 }
 
+function resolveListedModelId(model: string, lists: (id: string) => boolean): string {
+  // Claude Code's 1M-context suffix is not part of the model id a hub routes.
+  const full = model.replace(/\[1m\]$/i, "");
+  // The hub routes a thinking suffix such as "gpt-5.2(high)" by its base model when one lists it.
+  const base = full.replace(/\([^)]*\)$/, "");
+  return lists(base) ? base : full;
+}
+
 /** A model-scoped weekly allowance blocks only its own model; an unknown model is not blocked. */
 export function windowLimitsModel(
   window: Pick<ServerProviderUsageWindow, "id">,
@@ -51,12 +59,45 @@ export function windowLimitsModel(
   return model !== null && scopeToken(model).includes(window.id.slice(SCOPED_WINDOW_PREFIX.length));
 }
 
+export function usageWindowAppliesToModel(
+  driver: string | undefined,
+  window: Pick<ServerProviderUsageWindow, "id" | "modelIds" | "providerIds">,
+  model: string | null,
+): boolean {
+  if (model === null) {
+    return (
+      window.modelIds === undefined &&
+      window.providerIds === undefined &&
+      !(driver === "opencode" && window.id.startsWith("go_"))
+    );
+  }
+  if (window.modelIds !== undefined && !window.modelIds.includes(model)) return false;
+  const providerId = model.split("/")[0] ?? "";
+  if (window.providerIds !== undefined && !window.providerIds.includes(providerId)) return false;
+  if (driver === "opencode" && window.id.startsWith("go_") && !model.startsWith("opencode-go/")) {
+    return false;
+  }
+  return true;
+}
+
+export function resolveUsageWindowModelId(
+  windows: ReadonlyArray<Pick<ServerProviderUsageWindow, "modelIds">>,
+  model: string | null,
+): string | null {
+  if (model === null) return null;
+  return resolveListedModelId(model, (id) =>
+    windows.some((window) => window.modelIds?.includes(id)),
+  );
+}
+
 export function exhaustedUsageWindow(
   provider: ServerProvider | undefined,
   now: number,
   model?: string | null,
 ) {
   const windows = planUsageWindows(provider?.driver, provider?.usageLimits?.windows ?? []);
+  const resolvedModel =
+    typeof model === "string" ? resolveUsageWindowModelId(windows, model) : model;
   // Claude's monthly spend cap covers extra usage when the account has plan windows.
   const hasClaudePlanWindows =
     provider?.driver === "claudeAgent" &&
@@ -65,18 +106,16 @@ export function exhaustedUsageWindow(
     (window) =>
       !(hasClaudePlanWindows && window.id === "monthly_spend") &&
       (window.usedPercent ?? 0) >= 100 &&
-      (model == null || window.modelIds === undefined || window.modelIds.includes(model)) &&
-      (model == null ||
-        window.providerIds === undefined ||
-        window.providerIds.includes(model.split("/")[0] ?? "")) &&
+      (resolvedModel === undefined ||
+        usageWindowAppliesToModel(provider?.driver, window, resolvedModel)) &&
       (!window.resetsAt ||
         !Number.isFinite(Date.parse(window.resetsAt)) ||
         Date.parse(window.resetsAt) > now),
   );
-  if (model === undefined) return exhausted[0];
+  if (resolvedModel === undefined) return exhausted[0];
   // A null model asks when the first usable pool reopens for the account.
   // Within a pool, every exhausted window must reset before it is usable.
-  if (model === null) {
+  if (resolvedModel === null) {
     const limits = exhausted
       .filter((window) => !window.modelIds && !window.providerIds)
       .sort((a, b) => (Date.parse(b.resetsAt ?? "") || 0) - (Date.parse(a.resetsAt ?? "") || 0));
@@ -115,7 +154,7 @@ export function exhaustedUsageWindow(
   }
   switch (provider?.driver) {
     case "claudeAgent":
-      return exhausted.find((window) => windowLimitsModel(window, model));
+      return exhausted.find((window) => windowLimitsModel(window, resolvedModel));
     case "cursor": {
       const api = exhausted.find((window) => window.id === "apiPercentUsed");
       const auto = exhausted.find((window) => window.id === "autoPercentUsed");
@@ -124,12 +163,14 @@ export function exhaustedUsageWindow(
         !windows.some(({ id }) => id === "autoPercentUsed")
           ? exhausted.find((window) => window.id === "totalPercentUsed")
           : undefined;
-      return total ?? (/^(auto|default|grok|composer)/.test(model) ? auto && api : api);
+      return total ?? (/^(auto|default|grok|composer)/.test(resolvedModel) ? auto && api : api);
     }
     case "antigravity": {
       // `agy usage` meters Gemini and Claude/GPT ("3p-") models in separate buckets.
       // A saved default is an alias of the model the instance advertises as its default.
-      const slug = provider.models.find((entry) => entry.aliases?.includes(model))?.slug ?? model;
+      const slug =
+        provider.models.find((entry) => entry.aliases?.includes(resolvedModel))?.slug ??
+        resolvedModel;
       const family = slug.match(/^(gemini|claude|gpt)-/)?.[1];
       return exhausted.find((window) => {
         const pool = window.id.match(/^(gemini|3p)-/)?.[1];
@@ -142,7 +183,7 @@ export function exhaustedUsageWindow(
     }
     case "opencode":
       return exhausted.find(
-        (window) => !window.id.startsWith("go_") || model.startsWith("opencode-go/"),
+        (window) => !window.id.startsWith("go_") || resolvedModel.startsWith("opencode-go/"),
       );
     default:
       return exhausted[0];
@@ -317,19 +358,44 @@ const nativeReport = (provider: ServerProvider): AccountReport => ({
   usageLimits: provider.usageLimits,
 });
 
+const reportWorkspaceId = (report: AccountReport): string | undefined => {
+  const workspaceId = report.workspaceId?.trim();
+  if (workspaceId) return workspaceId;
+  if (report.driver !== "opencode") return undefined;
+  const fingerprint = report.usageLimits?.credentialFingerprint;
+  if (!fingerprint?.startsWith("workspace:")) return undefined;
+  return fingerprint.slice("workspace:".length).trim() || undefined;
+};
+
 // Include every enabled login, even unreadable workspaces.
 function accountKeyResolver(reports: Iterable<AccountReport>) {
   const workspaces = new Map<string, Set<string>>();
+  const workspaceEmails = new Map<string, Set<string>>();
   for (const report of reports) {
     const key = accountKey(report.driver, report.email, report.usageLimits);
-    if (key && report.workspaceId) {
-      workspaces.set(key, (workspaces.get(key) ?? new Set()).add(report.workspaceId));
+    const workspaceId = reportWorkspaceId(report);
+    if (key && workspaceId) {
+      workspaces.set(key, (workspaces.get(key) ?? new Set()).add(workspaceId));
+      if (report.driver === "opencode" && report.email?.trim()) {
+        workspaceEmails.set(workspaceId, (workspaceEmails.get(workspaceId) ?? new Set()).add(key));
+      }
     }
   }
   return (report: AccountReport): string | null => {
     const key = accountKey(report.driver, report.email, report.usageLimits);
+    const workspaceId = reportWorkspaceId(report);
+    if (
+      report.driver === "opencode" &&
+      workspaceId &&
+      !report.email?.trim() &&
+      report.usageLimits?.credentialFingerprint?.startsWith("workspace:")
+    ) {
+      const emails = workspaceEmails.get(workspaceId);
+      if (emails?.size === 1) return `${[...emails][0]}:${workspaceId}`;
+      return key;
+    }
     if (!key) return null;
-    if (report.workspaceId) return `${key}:${report.workspaceId}`;
+    if (workspaceId) return `${key}:${workspaceId}`;
     const known = workspaces.get(key);
     if (!known) return key;
     return known.size === 1 ? `${key}:${[...known][0]}` : null;
@@ -477,13 +543,18 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
       (account) => account.environments.length === 0 && account.email,
     );
     const isDriverName = (name: string | null) =>
-      name?.toLowerCase() === PROVIDER_DISPLAY_NAMES[previous.driver]?.toLowerCase();
+      name?.toLowerCase() ===
+      (Object.hasOwn(PROVIDER_DISPLAY_NAMES, previous.driver)
+        ? PROVIDER_DISPLAY_NAMES[previous.driver]
+        : undefined
+      )?.toLowerCase();
     const displayName =
       [previous.displayName, next.displayName].find((name) => name && !isDriverName(name)) ??
       previous.displayName ??
       next.displayName;
     accounts.set(key, {
       ...previous,
+      email: previous.email ?? next.email,
       displayName: hubEmail && isDriverName(displayName) ? null : displayName,
       plan: planSources.get(key)?.plan ?? previous.plan ?? next.plan,
       accentColor: previous.accentColor ?? next.accentColor,
@@ -1089,19 +1160,23 @@ export function instanceHubs(
   return endpoint === undefined ? [] : sources.filter((source) => source.origin === endpoint);
 }
 
+export function resolveHubModelId(
+  sources: UsageLimitSourceSnapshots,
+  model: string | null,
+): string | null {
+  if (model === null) return null;
+  return resolveListedModelId(model, (id) =>
+    sources.some((source) => source.accounts.some((account) => account.models?.includes(id))),
+  );
+}
+
 /** The hub accounts that serve a model: those that list it, else every account of the driver. */
 export function hubRoutes(
   sources: UsageLimitSourceSnapshots,
   driver: ServerProvider["driver"],
   model: string | null,
 ): (account: UsageLimitSourceAccount) => boolean {
-  // Claude Code's 1M-context suffix is not part of the model id a hub routes.
-  const full = model?.replace(/\[1m\]$/i, "");
-  // The hub routes a thinking suffix such as "gpt-5.2(high)" by its base model when one lists it.
-  const base = full?.replace(/\([^)]*\)$/, "");
-  const lists = (id: string | undefined) =>
-    sources.some((source) => source.accounts.some((account) => account.models?.includes(id ?? "")));
-  const slug = lists(base) ? base : full;
+  const slug = resolveHubModelId(sources, model) ?? undefined;
   const listed = (account: UsageLimitSourceAccount) =>
     slug !== undefined && account.models?.includes(slug) === true;
   const serving = new Set(

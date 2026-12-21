@@ -106,7 +106,7 @@ export function collectLimitNotices(
       } else if (source.accounts.length === 0 && source.unreadProviders?.length) {
         notices.add(
           resolve(
-            msg`${{ source: label(environmentLabel, source.label) }}: No Codex, Claude, or Grok accounts. Skipped ${{ providers: source.unreadProviders.join(", ") }}.`,
+            msg`${{ source: label(environmentLabel, source.label) }}: No readable accounts. Skipped ${{ providers: source.unreadProviders.join(", ") }}.`,
           ),
         );
       } else if (

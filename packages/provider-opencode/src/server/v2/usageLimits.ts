@@ -1,6 +1,4 @@
-import type { ServerProviderUsageWindow } from "@t3tools/contracts";
 import {
-  clampPercent,
   makeUnavailableUsageLimits,
   makeUsageLimits,
 } from "@t3tools/provider-core/server/usageLimits";
@@ -9,6 +7,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import { openCodeConsoleBudgetWindows, openCodeGoWindows } from "../usageWindows.ts";
 
 const Instant = Schema.Finite.check(
   Schema.isBetween({ minimum: -8640000000000000, maximum: 8640000000000000 }),
@@ -63,10 +62,6 @@ const Providers = Schema.Struct({
 
 const ErrorBody = Schema.Struct({ message: Schema.String });
 const probeFailedMessage = "OpenCode could not read workspace usage.";
-
-const resetTime = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
-const budgetPercent = (spent: number, limit: number) =>
-  limit <= 0 ? 100 : clampPercent((spent / limit) * 100);
 
 /** Undefined alone permits the legacy credential reader; null data is authoritative. */
 export const readServerUsageLimits = Effect.fn("OpenCode2Client.usageLimits")(function* (
@@ -129,70 +124,34 @@ export const readServerUsageLimits = Effect.fn("OpenCode2Client.usageLimits")(fu
           Effect.orElseSucceed(() => []),
         )
       : [];
-    const windows: ServerProviderUsageWindow[] = [];
-    if (go) {
-      for (const [key, kind, duration] of [
-        ["rolling", "session", 300],
-        ["weekly", "weekly", 10080],
-        ["monthly", "monthly", undefined],
-      ] as const) {
-        const meter = go[key];
-        windows.push({
-          id: `go_${key}`,
-          kind,
-          label: `Go ${kind}`,
-          usedPercent: meter.limited ? 100 : clampPercent(meter.percent),
-          resetsAt: resetTime(meter.resetsAt),
-          ...(duration === undefined ? {} : { windowDurationMins: duration }),
-        });
-      }
-    }
-    for (const budget of budgets) {
-      const scope = budget.shared || budget.scope === "combined" ? "Shared" : "Individual";
-      const suffix = `on the ${scope.toLowerCase()} Console budget`;
-      if (
-        budget.per === "model" &&
-        budget.coverage === "models" &&
-        budget.models.length > 0 &&
-        budget.models.every((model) => model.spent !== undefined)
-      ) {
-        for (const model of budget.models) {
-          windows.push({
-            id: `budget_${budget.id}_${model.providerID}_${model.modelID}`,
-            kind: "other",
-            label: `${model.name} ${suffix}`,
-            modelIds: [`${model.providerID}/${model.modelID}`],
-            usedPercent: budgetPercent(model.spent ?? budget.spent, budget.limit),
-            resetsAt: resetTime(budget.resetsAt),
-          });
-        }
-      } else {
-        const covered =
-          budget.coverage === "all"
-            ? "all spend"
-            : budget.models.map((model) => model.name).join(", ") || "selected models";
-        windows.push({
-          id: `budget_${budget.id}`,
-          kind: "other",
-          label:
-            budget.per === "model"
-              ? `Most used model across ${covered} ${suffix}`
-              : budget.coverage === "all"
-                ? `${scope} Console budget for all spend`
-                : `${covered} ${suffix}`,
-          // Aggregate per-model spend cannot identify the exhausted model.
-          ...(budget.per === "model"
-            ? { modelIds: [] }
-            : budget.coverage === "models"
-              ? {
-                  modelIds: budget.models.map((model) => `${model.providerID}/${model.modelID}`),
-                }
-              : { providerIds: consoleProviders }),
-          usedPercent: budgetPercent(budget.spent, budget.limit),
-          resetsAt: resetTime(budget.resetsAt),
-        });
-      }
-    }
+    const windows = [
+      ...(go
+        ? openCodeGoWindows({
+            rolling: go.rolling,
+            weekly: go.weekly,
+            monthly: go.monthly,
+          })
+        : []),
+      ...openCodeConsoleBudgetWindows(
+        budgets.map((budget) => ({
+          id: budget.id,
+          limit: budget.limit,
+          spent: budget.spent,
+          scope: budget.scope,
+          per: budget.per,
+          coverage: budget.coverage,
+          models: budget.models.map((model) => ({
+            providerId: model.providerID,
+            modelId: model.modelID,
+            name: model.name,
+            ...(model.spent === undefined ? {} : { spent: model.spent }),
+          })),
+          shared: budget.shared,
+          resetsAt: budget.resetsAt,
+        })),
+        { providerIds: consoleProviders },
+      ),
+    ];
     return {
       ...makeUsageLimits({ checkedAt, windows }),
       credentialFingerprint,

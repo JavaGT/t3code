@@ -82,7 +82,7 @@ NodeHttp.createServer((request, response) => {
     const { scenario, n0 } = JSON.parse(NodeFS.readFileSync(statePath, "utf8"));
     const accounts = scenarios[scenario];
     if (!accounts) return json(response, { files: [] });
-    if (request.url.endsWith("/v0/management/auth-files")) {
+    if (/\/v[08]\/management\/(?:credentials|auth-files)$/.test(request.url)) {
       return json(response, {
         files: Object.entries(accounts).map(([id, account]) => ({
           id,
@@ -93,7 +93,7 @@ NodeHttp.createServer((request, response) => {
         })),
       });
     }
-    if (request.url.endsWith("/v0/management/api-call")) {
+    if (/\/v[08]\/management\/(?:requests\/api-call|api-call)$/.test(request.url)) {
       const call = JSON.parse(raw);
       const account = accounts[call.auth_index];
       if (!account) return json(response, { status_code: 404, body: "{}" });

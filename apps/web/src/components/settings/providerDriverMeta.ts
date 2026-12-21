@@ -1,1 +1,4 @@
-export { providerClients } from "@t3tools/client-runtime/provider-clients";
+export {
+  providerClients,
+  resolveProviderDriverLabel,
+} from "@t3tools/client-runtime/provider-clients";

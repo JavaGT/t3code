@@ -1,6 +1,6 @@
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { minuteTick } from "@t3tools/client-runtime/clock";
-import { providerClients } from "@t3tools/client-runtime/provider-clients";
+import { resolveProviderDriverLabel } from "@t3tools/client-runtime/provider-clients";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
 import type { EnvironmentId } from "@t3tools/contracts";
 import {
@@ -114,7 +114,7 @@ export function useRefreshLimits(
 
 export function accountName(account: LimitAccount, resolve: MessageResolver): string {
   if (account.displayName) return account.displayName;
-  if (!account.email) return providerClients.get(account.driver)?.label ?? account.driver;
+  if (!account.email) return resolveProviderDriverLabel(account.driver);
   return (
     emailInitials(account.email) || resolve(msg({ context: "fallback account name" })`Account`)
   );
@@ -406,7 +406,7 @@ const LimitPoolCard = memo(function LimitPoolCard(props: {
   const colors = useProviderColors();
   const m = useMessages();
   const single = pool.accounts.length === 1 ? pool.accounts[0] : undefined;
-  const label = providerClients.get(pool.driver)?.label ?? pool.driver;
+  const label = resolveProviderDriverLabel(pool.driver);
   const heading = (
     <View layout={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8 }}>
       <ProviderIcon driver={pool.driver} size={20} />

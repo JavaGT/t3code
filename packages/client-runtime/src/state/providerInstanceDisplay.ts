@@ -6,7 +6,7 @@ import {
 } from "@t3tools/contracts";
 import { graphemeCutIndex } from "@t3tools/shared/String";
 
-function humanizeSlug(slug: string): string {
+export function humanizeSlug(slug: string): string {
   return slug
     .replace(/([a-z])([A-Z])/g, "$1 $2")
     .replace(/[_-]+/g, " ")
@@ -18,7 +18,10 @@ export function resolveProviderInstanceDisplayName(
   snapshot: Pick<ServerProvider, "instanceId" | "driver" | "displayName">,
 ): string {
   const trimmedSnapshotName = snapshot.displayName?.trim();
-  const kindLabel = PROVIDER_DISPLAY_NAMES[snapshot.driver] ?? humanizeSlug(snapshot.driver);
+  const kindLabel =
+    (Object.hasOwn(PROVIDER_DISPLAY_NAMES, snapshot.driver)
+      ? PROVIDER_DISPLAY_NAMES[snapshot.driver]
+      : undefined) ?? humanizeSlug(snapshot.driver);
   if (trimmedSnapshotName && trimmedSnapshotName !== kindLabel) return trimmedSnapshotName;
   if (snapshot.instanceId !== defaultInstanceIdForDriver(snapshot.driver)) {
     const humanized = humanizeSlug(snapshot.instanceId);

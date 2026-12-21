@@ -100,6 +100,47 @@ it.effect("reads Go limits with the instance's XDG credentials and preserves res
   }),
 );
 
+it.effect("caps rate-limited Go meters at 100 percent", () =>
+  Effect.gen(function* () {
+    const resetsAt = "2026-09-17T12:00:00.000Z";
+    const limits = yield* readOpenCodeGoUsageLimits({
+      enabled: true,
+      serverUrl: "",
+      environment: {
+        OPENCODE_AUTH_CONTENT: JSON.stringify({ "opencode-go": { type: "api", key: "go-key" } }),
+      },
+    }).pipe(
+      Effect.provideService(FileSystem.FileSystem, FileSystem.makeNoop({})),
+      Effect.provideService(
+        HttpClient.HttpClient,
+        HttpClient.make((request) =>
+          Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                usage: {
+                  rolling: { percent: 99, limited: true, resetsAt },
+                  weekly: { percent: 99, status: "rate-limited", resetsAt },
+                  monthly: { percent: 12, resetsAt },
+                },
+              }),
+            ),
+          ),
+        ),
+      ),
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    );
+    NodeAssert.deepEqual(
+      limits.windows.map(({ kind, usedPercent }) => ({ kind, usedPercent })),
+      [
+        { kind: "session", usedPercent: 100 },
+        { kind: "weekly", usedPercent: 100 },
+        { kind: "monthly", usedPercent: 12 },
+      ],
+    );
+  }),
+);
+
 it.effect(
   "uses the selected public Console key for Go limits, falling back only on auth rejection",
   () =>

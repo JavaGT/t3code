@@ -3,6 +3,7 @@ import {
   ClaudeSettings,
   CodexSettings,
   isProviderDriverKind,
+  PROVIDER_DISPLAY_NAMES,
   ProviderDriverKind,
 } from "@t3tools/contracts";
 import { acpRegistryClient } from "@t3tools/provider-acp-registry/client";
@@ -14,6 +15,7 @@ import { kiroClient } from "@t3tools/provider-kiro/client";
 import { museClient } from "@t3tools/provider-muse/client";
 import { openCodeClient } from "@t3tools/provider-opencode/client";
 import { piClient } from "@t3tools/provider-pi/client";
+import { humanizeSlug } from "./state/providerInstanceDisplay.ts";
 
 // OpenRouter's Ink and Cloud glyphs from https://openrouter.ai/brand.
 export const openRouterIcon: ProviderIcon = {
@@ -81,6 +83,16 @@ export const providerClients = makeProviderClientRegistry([
 
 export function getProviderClient(driver: string | null | undefined) {
   return isProviderDriverKind(driver) ? providerClients.get(driver) : undefined;
+}
+
+export function resolveProviderDriverLabel(driver: string): string {
+  return (
+    getProviderClient(driver)?.label ??
+    (isProviderDriverKind(driver) && Object.hasOwn(PROVIDER_DISPLAY_NAMES, driver)
+      ? PROVIDER_DISPLAY_NAMES[driver]
+      : undefined) ??
+    humanizeSlug(driver)
+  );
 }
 
 export function resolveModelShortName(

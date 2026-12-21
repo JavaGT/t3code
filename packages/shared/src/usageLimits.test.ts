@@ -23,6 +23,7 @@ import {
   usageLimitDisplayPercent,
   resolveNewThreadModelSelection,
   unshownFailedHubAccounts,
+  usageWindowAppliesToModel,
 } from "./usageLimits.ts";
 
 const now = Date.parse("2026-09-03T12:00:00.000Z");
@@ -219,6 +220,93 @@ describe("new thread model fallback", () => {
       ).toEqual(usesFallback ? fallback : defaultSelection);
     },
   );
+  const goWindow = {
+    id: "go_weekly",
+    kind: "weekly",
+    label: "Go weekly",
+    usedPercent: 100,
+  } as const;
+  const unscopedWindow = {
+    id: "budget_plain",
+    kind: "other",
+    label: "Open budget",
+    usedPercent: 100,
+  } as const;
+  const modelWindow = {
+    id: "budget_model",
+    kind: "other",
+    label: "Model budget",
+    usedPercent: 100,
+    modelIds: ["opencode/limited"],
+  } as const;
+  const providerWindow = {
+    id: "budget_all",
+    kind: "other",
+    label: "Provider budget",
+    usedPercent: 100,
+    providerIds: ["opencode"],
+  } as const;
+  it("applies only unscoped non-Go windows when the model is unknown", () => {
+    expect(usageWindowAppliesToModel("opencode", goWindow, null)).toBe(false);
+    expect(usageWindowAppliesToModel("opencode", modelWindow, null)).toBe(false);
+    expect(usageWindowAppliesToModel("opencode", providerWindow, null)).toBe(false);
+    expect(usageWindowAppliesToModel("opencode", unscopedWindow, null)).toBe(true);
+    expect(usageWindowAppliesToModel("codex", window, null)).toBe(true);
+  });
+  it("ignores Go, model-scoped, and provider-scoped windows for a null model", () => {
+    const opencodeWith = (windows: NonNullable<ServerProvider["usageLimits"]>["windows"]) =>
+      provider({
+        driver: ProviderDriverKind.make("opencode"),
+        instanceId: ProviderInstanceId.make("opencode"),
+        usageLimits: { checkedAt: "2026-09-03T11:00:00.000Z", windows },
+      });
+    expect(
+      exhaustedUsageWindow(opencodeWith([goWindow, modelWindow, providerWindow]), now, null),
+    ).toBeUndefined();
+    expect(exhaustedUsageWindow(opencodeWith([goWindow, unscopedWindow]), now, null)).toEqual(
+      unscopedWindow,
+    );
+  });
+  it("blocks an explicit OpenCode Go model on unscoped and Go-provider budgets", () => {
+    expect(usageWindowAppliesToModel("opencode", unscopedWindow, "opencode-go/glm-5.3")).toBe(true);
+    expect(
+      usageWindowAppliesToModel(
+        "opencode",
+        { ...providerWindow, providerIds: ["opencode-go"] },
+        "opencode-go/glm-5.3",
+      ),
+    ).toBe(true);
+    expect(usageWindowAppliesToModel("opencode", providerWindow, "opencode-go/glm-5.3")).toBe(
+      false,
+    );
+  });
+  it("matches a model-scoped budget when the selection has a thinking suffix", () => {
+    const opencode = provider({
+      driver: ProviderDriverKind.make("opencode"),
+      instanceId: ProviderInstanceId.make("opencode"),
+      usageLimits: { checkedAt: "2026-09-03T11:00:00.000Z", windows: [modelWindow] },
+    });
+    expect(exhaustedUsageWindow(opencode, now, "opencode/limited(high)")).toEqual(modelWindow);
+  });
+  it("falls back from an explicit OpenCode Go model when an unscoped budget is spent", () => {
+    const defaultSelection = { ...selection, model: "opencode-go/glm-5.3" };
+    expect(
+      resolveNewThreadModelSelection({
+        ...defaults,
+        defaultSelection,
+        providers: [
+          provider({
+            driver: ProviderDriverKind.make("opencode"),
+            usageLimits: {
+              checkedAt: "2026-09-03T11:00:00.000Z",
+              windows: [unscopedWindow],
+            },
+          }),
+          available,
+        ],
+      }).selection,
+    ).toEqual(fallback);
+  });
 });
 
 describe("pace", () => {
@@ -312,6 +400,41 @@ describe("pools", () => {
       ],
     });
     expect(accounts[0]?.limits.windows[0]?.usedPercent).toBe(55);
+  });
+
+  it("merges accounts whose driver name is an Object prototype property", () => {
+    const constructor = ProviderDriverKind.make("constructor");
+    const hubAccount = (id: string, usedPercent: number) => ({
+      id,
+      driver: constructor,
+      email: "same@example.com",
+      usageLimits: { checkedAt, windows: [{ ...window, usedPercent }] },
+    });
+    const input = new Map([
+      [
+        EnvironmentId.make("env-a"),
+        {
+          ...laptop,
+          serverConfig: {
+            providers: [],
+            usageLimitSources: [{ ...source, accounts: [hubAccount("a.json", 10)] }],
+          },
+        },
+      ],
+      [
+        EnvironmentId.make("env-b"),
+        {
+          entry: { target: { label: "Desktop" } },
+          serverConfig: {
+            providers: [],
+            usageLimitSources: [{ ...source, accounts: [hubAccount("b.json", 20)] }],
+          },
+        },
+      ],
+    ]);
+    const accounts = collectLimitAccounts(input);
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0]?.driver).toBe("constructor");
   });
 
   it("merges OpenCode Go limits from machines with the same API key", () => {
@@ -532,6 +655,108 @@ describe("pools", () => {
       "Laptop",
       "Desktop",
     ]);
+  });
+
+  it("canonicalizes OpenCode hub identities with email and workspace without merging org users", () => {
+    const opencode = ProviderDriverKind.make("opencode");
+    const hubAccount = (id: string, email: string, workspaceId: string, usedPercent: number) => ({
+      id,
+      driver: opencode,
+      email,
+      workspaceId,
+      usageLimits: { checkedAt, windows: [{ ...window, id: "go_rolling", usedPercent }] },
+    });
+    const makeNative = (displayName?: string) =>
+      provider({
+        driver: opencode,
+        instanceId: ProviderInstanceId.make("opencode"),
+        ...(displayName ? { displayName } : {}),
+        auth: { status: "authenticated" },
+        usageLimits: {
+          checkedAt,
+          credentialFingerprint: "workspace:org-a",
+          windows: [{ ...window, id: "go_rolling", usedPercent: 30 }],
+        },
+      });
+    const native = makeNative();
+    for (const displayName of [undefined, "OpenCode"]) {
+      const oneUser = new Map([
+        [
+          EnvironmentId.make("env-a"),
+          {
+            ...laptop,
+            serverConfig: {
+              providers: [makeNative(displayName)],
+              usageLimitSources: [
+                { ...source, accounts: [hubAccount("a.json", "one@example.com", "org-a", 10)] },
+              ],
+            },
+          },
+        ],
+      ]);
+      const accounts = collectLimitAccounts(oneUser);
+      expect(accounts).toHaveLength(1);
+      expect(accounts[0]?.email).toBe("one@example.com");
+    }
+    const twoUsers = new Map([
+      [
+        EnvironmentId.make("env-a"),
+        {
+          ...laptop,
+          serverConfig: {
+            providers: [native],
+            usageLimitSources: [
+              {
+                ...source,
+                accounts: [
+                  hubAccount("a.json", "one@example.com", "org-a", 10),
+                  hubAccount("b.json", "two@example.com", "org-a", 20),
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    ]);
+    const accounts = collectLimitAccounts(twoUsers);
+    expect(accounts).toHaveLength(3);
+    expect(new Set(accounts.map((account) => account.key)).size).toBe(3);
+  });
+
+  it("does not merge an emailless OpenCode hub account into a named org user", () => {
+    const opencode = ProviderDriverKind.make("opencode");
+    const native = provider({
+      driver: opencode,
+      instanceId: ProviderInstanceId.make("opencode"),
+      auth: { status: "authenticated", email: "one@example.com", workspaceId: "org-a" },
+      usageLimits: {
+        checkedAt,
+        credentialFingerprint: "workspace:org-a",
+        windows: [{ ...window, id: "go_rolling", usedPercent: 30 }],
+      },
+    });
+    const hubAccount = {
+      id: "org-user.json",
+      driver: opencode,
+      workspaceId: "org-a",
+      usageLimits: { checkedAt, windows: [{ ...window, id: "go_rolling", usedPercent: 10 }] },
+    };
+    const accounts = collectLimitAccounts(
+      new Map([
+        [
+          EnvironmentId.make("env-a"),
+          {
+            ...laptop,
+            serverConfig: {
+              providers: [native],
+              usageLimitSources: [{ ...source, accounts: [hubAccount] }],
+            },
+          },
+        ],
+      ]),
+    );
+    expect(accounts).toHaveLength(2);
+    expect(new Set(accounts.map((account) => account.key)).size).toBe(2);
   });
 
   it("joins a report without a workspace to the only workspace signed in with its email", () => {

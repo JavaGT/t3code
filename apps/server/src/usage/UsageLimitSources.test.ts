@@ -19,7 +19,7 @@ import {
   type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
-import { collectLimitAccounts } from "@t3tools/shared/usageLimits";
+import { collectLimitAccounts, unshownFailedHubAccounts } from "@t3tools/shared/usageLimits";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -442,6 +442,21 @@ it.each([
     expected: null,
   },
   {
+    name: "unknown when a spent OpenCode Console budget has no reset beside one that does",
+    accounts: [
+      {
+        driver: "opencode",
+        windows: [
+          { ...spent("budget_known", 3), providerIds: ["opencode"] },
+          { ...spent("budget_missing", 4), providerIds: ["opencode"], resetsAt: undefined },
+        ],
+      },
+    ],
+    driver: "opencode",
+    model: "opencode/big-pickle",
+    expected: null,
+  },
+  {
     name: "a model-scoped weekly window does not block another model",
     accounts: [{ windows: [spent("seven_day_fable", 5)] }],
     model: "claude-haiku-5-5",
@@ -463,14 +478,153 @@ it.each([
     model: "gpt-5.6-sol",
     expected: at(3),
   },
-])("hub pool reset: $name", ({ accounts, model, expected }) => {
+  {
+    name: "OpenCode Go windows do not block non-Go models",
+    accounts: [{ driver: "opencode", windows: [spent("go_weekly", 2)] }],
+    driver: "opencode",
+    model: "opencode/big-pickle",
+    expected: null,
+  },
+  {
+    name: "OpenCode Go windows block Go models",
+    accounts: [{ driver: "opencode", windows: [spent("go_weekly", 2)] }],
+    driver: "opencode",
+    model: "opencode-go/glm-5.3",
+    expected: at(2),
+  },
+  {
+    name: "Codex requests check OpenCode Go windows against the routed OpenCode account",
+    accounts: [
+      {
+        driver: "opencode",
+        models: ["opencode/big-pickle"],
+        windows: [spent("go_weekly", 2)],
+      },
+    ],
+    driver: "codex",
+    model: "opencode/big-pickle",
+    expected: null,
+  },
+  {
+    name: "OpenCode Go requests check a routed Codex account's windows",
+    accounts: [
+      {
+        driver: "codex",
+        models: ["opencode-go/glm-5.3"],
+        windows: [spent("five_hour", 3)],
+      },
+    ],
+    driver: "opencode",
+    model: "opencode-go/glm-5.3",
+    expected: at(3),
+  },
+  {
+    name: "OpenCode Console budgets do not block Go models",
+    accounts: [
+      {
+        driver: "opencode",
+        windows: [{ ...spent("budget_all", 3), providerIds: ["opencode"] }],
+      },
+    ],
+    driver: "opencode",
+    model: "opencode-go/glm-5.3",
+    expected: null,
+  },
+  {
+    name: "OpenCode Console budgets block their own provider models",
+    accounts: [
+      {
+        driver: "opencode",
+        windows: [{ ...spent("budget_all", 3), providerIds: ["opencode"] }],
+      },
+    ],
+    driver: "opencode",
+    model: "opencode/big-pickle",
+    expected: at(3),
+  },
+  {
+    name: "OpenCode model budgets block only their model",
+    accounts: [
+      {
+        driver: "opencode",
+        windows: [{ ...spent("budget_model", 4), modelIds: ["opencode/limited"] }],
+      },
+    ],
+    driver: "opencode",
+    model: "opencode/other",
+    expected: null,
+  },
+  {
+    name: "a thinking suffix still matches a listed model's exhausted budget",
+    accounts: [
+      {
+        driver: "opencode",
+        models: ["opencode/limited"],
+        windows: [{ ...spent("budget_model", 4), modelIds: ["opencode/limited"] }],
+      },
+    ],
+    driver: "opencode",
+    model: "opencode/limited(high)",
+    expected: at(4),
+  },
+  {
+    name: "a thinking suffix matches a listed model's exhausted budget without account models",
+    accounts: [
+      {
+        driver: "opencode",
+        windows: [{ ...spent("budget_model", 4), modelIds: ["opencode/limited"] }],
+      },
+    ],
+    driver: "opencode",
+    model: "opencode/limited(high)",
+    expected: at(4),
+  },
+  {
+    name: "a null model ignores OpenCode Go and scoped windows",
+    accounts: [
+      {
+        driver: "opencode",
+        windows: [
+          spent("go_weekly", 2),
+          { ...spent("budget_model", 4), modelIds: ["opencode/limited"] },
+          { ...spent("budget_all", 3), providerIds: ["opencode"] },
+        ],
+      },
+    ],
+    driver: "opencode",
+    model: null,
+    expected: null,
+  },
+  {
+    name: "a null model still counts an unscoped OpenCode window",
+    accounts: [{ driver: "opencode", windows: [spent("go_weekly", 2), spent("budget_plain", 4)] }],
+    driver: "opencode",
+    model: null,
+    expected: at(4),
+  },
+  {
+    name: "an unscoped OpenCode budget blocks an explicit Go model",
+    accounts: [{ driver: "opencode", windows: [spent("budget_plain", 3)] }],
+    driver: "opencode",
+    model: "opencode-go/glm-5.3",
+    expected: at(3),
+  },
+  {
+    name: "an OpenCode Go provider budget blocks an explicit Go model",
+    accounts: [
+      {
+        driver: "opencode",
+        windows: [{ ...spent("budget_go", 4), providerIds: ["opencode-go"] }],
+      },
+    ],
+    driver: "opencode",
+    model: "opencode-go/glm-5.3",
+    expected: at(4),
+  },
+])("hub pool reset: $name", ({ accounts, model, expected, ...rest }) => {
+  const driver = "driver" in rest && rest.driver ? rest.driver : "claudeAgent";
   expect(
-    UsageLimitSources.hubPoolResetAt(
-      [hub(accounts)],
-      ProviderDriverKind.make("claudeAgent"),
-      model,
-      NOW,
-    ),
+    UsageLimitSources.hubPoolResetAt([hub(accounts)], ProviderDriverKind.make(driver), model, NOW),
   ).toBe(expected);
 });
 
@@ -529,7 +683,10 @@ it.effect(
     let pollCount = 0;
     const client = HttpClient.make((request) =>
       Effect.sync(() => {
-        if (new URL(request.url).pathname.endsWith("/auth-files")) {
+        if (
+          new URL(request.url).pathname.endsWith("/credentials") ||
+          new URL(request.url).pathname.endsWith("/auth-files")
+        ) {
           pollCount += 1;
           return HttpClientResponse.fromWeb(
             request,
@@ -711,7 +868,10 @@ it.effect(
     };
     const client = HttpClient.make((request) =>
       Effect.sync(() => {
-        if (new URL(request.url).pathname.endsWith("/auth-files")) {
+        if (
+          new URL(request.url).pathname.endsWith("/credentials") ||
+          new URL(request.url).pathname.endsWith("/auth-files")
+        ) {
           return HttpClientResponse.fromWeb(request, Response.json({ files: [] }));
         }
         return HttpClientResponse.fromWeb(request, Response.json({ status_code: 200, body: "{}" }));
@@ -791,7 +951,10 @@ it.effect(
     };
     const client = HttpClient.make((request) =>
       Effect.sync(() => {
-        if (new URL(request.url).pathname.endsWith("/auth-files")) {
+        if (
+          new URL(request.url).pathname.endsWith("/credentials") ||
+          new URL(request.url).pathname.endsWith("/auth-files")
+        ) {
           pollCount += 1;
           return HttpClientResponse.fromWeb(request, Response.json({ files: [] }));
         }
@@ -880,3 +1043,164 @@ it.effect(
     });
   },
 );
+
+const openCodeHubClient = (failing: () => boolean) =>
+  HttpClient.make((request) =>
+    Effect.sync(() => {
+      const url = new URL(request.url);
+      if (url.pathname.endsWith("/credentials") || url.pathname.endsWith("/auth-files")) {
+        return HttpClientResponse.fromWeb(
+          request,
+          Response.json({
+            files: [
+              {
+                id: "org-seat.json",
+                auth_index: "org",
+                provider: "opencode",
+                email: "user@example.com",
+                org_id: "org-1",
+              },
+            ],
+          }),
+        );
+      }
+      if (
+        url.pathname.endsWith("/credentials/models") ||
+        url.pathname.endsWith("/auth-files/models")
+      ) {
+        return HttpClientResponse.fromWeb(request, Response.json({}, { status: 404 }));
+      }
+      const bodyText =
+        request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "{}";
+      const body = JSON.parse(bodyText) as { url?: string };
+      if (body.url?.endsWith("/zen/go/v1/usage")) {
+        const failed = failing();
+        return HttpClientResponse.fromWeb(
+          request,
+          Response.json({
+            status_code: failed ? 500 : 200,
+            body: JSON.stringify(
+              failed
+                ? { error: "temporary" }
+                : {
+                    usage: {
+                      rolling: { percent: 10, resetsAt: 4070908800000 },
+                      weekly: { percent: 20, resetsAt: 4070908800000 },
+                      monthly: { percent: 30, resetsAt: 4070908800000 },
+                    },
+                  },
+            ),
+          }),
+        );
+      }
+      return HttpClientResponse.fromWeb(request, Response.json({ status_code: 200, body: "[]" }));
+    }),
+  );
+
+const openCodeHubSources = {
+  [UsageLimitSourceId.make("hub")]: {
+    kind: "cliproxy" as const,
+    url: "http://hub.test:8317",
+    managementKey: "management-secret",
+    enabled: true,
+  },
+};
+
+it.effect(
+  "keeps the last good reading of an org-scoped OpenCode hub account after a transient failure",
+  () => {
+    let failing = false;
+    const client = openCodeHubClient(() => failing);
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(NOW);
+      yield* Effect.gen(function* () {
+        const sources = yield* UsageLimitSources.make;
+        const emissions = yield* Queue.unbounded<ReadonlyArray<UsageLimitSourceSnapshot>>();
+        yield* sources.streamChanges.pipe(
+          Stream.filter((snapshot) => snapshot.length > 0),
+          Stream.runForEach((snapshot) => Queue.offer(emissions, snapshot)),
+          Effect.forkScoped,
+        );
+        const initial = yield* Queue.take(emissions);
+        expect(initial[0]?.accounts[0]).toMatchObject({
+          id: "org-seat.json",
+          email: "user@example.com",
+          workspaceId: "org-1",
+          usageLimits: {
+            windows: expect.arrayContaining([
+              expect.objectContaining({ id: "go_rolling", usedPercent: 10 }),
+            ]),
+          },
+        });
+        failing = true;
+        yield* TestClock.adjust("1 minute");
+        yield* sources.refresh;
+        const [after] = yield* sources.current;
+        expect(after?.accounts[0]).toMatchObject({
+          id: "org-seat.json",
+          email: "user@example.com",
+          workspaceId: "org-1",
+        });
+        expect(after?.accounts[0]?.usageLimits.unavailable).toBeUndefined();
+        expect(after?.accounts[0]?.usageLimits.windows.map((window) => window.id)).toEqual([
+          "go_rolling",
+          "go_weekly",
+          "go_monthly",
+        ]);
+      }).pipe(Effect.provide(layerUsageTestEnv({ usageLimitSources: openCodeHubSources }, client)));
+    });
+  },
+);
+
+it.effect("deduplicates a failed org-scoped OpenCode hub account against a named org user", () => {
+  const client = openCodeHubClient(() => true);
+  const namedAccount = (instanceId: string, workspaceId: string): ServerProvider => ({
+    instanceId: ProviderInstanceId.make(instanceId),
+    driver: ProviderDriverKind.make("opencode"),
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready",
+    auth: { status: "authenticated", email: "user@example.com", workspaceId },
+    checkedAt: at(0),
+    models: [],
+    slashCommands: [],
+    skills: [],
+    usageLimits: { checkedAt: at(0), windows: [spent("go_weekly", 2)] },
+  });
+  return Effect.gen(function* () {
+    yield* TestClock.setTime(NOW);
+    yield* Effect.gen(function* () {
+      const sources = yield* UsageLimitSources.make;
+      const emissions = yield* Queue.unbounded<ReadonlyArray<UsageLimitSourceSnapshot>>();
+      yield* sources.streamChanges.pipe(
+        Stream.filter((snapshot) => snapshot.length > 0),
+        Stream.runForEach((snapshot) => Queue.offer(emissions, snapshot)),
+        Effect.forkScoped,
+      );
+      const snapshot = yield* Queue.take(emissions);
+      expect(snapshot[0]?.accounts[0]).toMatchObject({
+        id: "org-seat.json",
+        driver: "opencode",
+        email: "user@example.com",
+        workspaceId: "org-1",
+        usageLimits: { unavailable: { reason: "probeFailed" } },
+      });
+      const failed = unshownFailedHubAccounts(
+        new Map([
+          [
+            EnvironmentId.make("env-a"),
+            {
+              entry: { target: { label: "Laptop" } },
+              serverConfig: {
+                providers: [namedAccount("opencode", "org-1"), namedAccount("opencode-2", "org-2")],
+                usageLimitSources: snapshot,
+              },
+            },
+          ],
+        ]),
+      );
+      expect([...failed.values()]).toEqual([]);
+    }).pipe(Effect.provide(layerUsageTestEnv({ usageLimitSources: openCodeHubSources }, client)));
+  });
+});

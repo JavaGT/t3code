@@ -12,7 +12,13 @@ import {
   type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
 import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
-import { hubRoutes, windowLimitsModel } from "@t3tools/shared/usageLimits";
+import {
+  hubRoutes,
+  resolveHubModelId,
+  resolveUsageWindowModelId,
+  usageWindowAppliesToModel,
+  windowLimitsModel,
+} from "@t3tools/shared/usageLimits";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -428,12 +434,17 @@ export function hubPoolResetAt(
   now: number,
 ): string | null {
   let earliest: number | null = null;
+  const resolvedModel = resolveHubModelId(sources, model);
   const routes = hubRoutes(sources, driver, model);
   for (const account of sources.flatMap((source) => source.accounts).filter(routes)) {
     // An unread account may be the one still blocked, so its refill is unknown.
     if (account.usageLimits.unavailable) return null;
+    const accountModel = resolveUsageWindowModelId(account.usageLimits.windows, resolvedModel);
     const spent = account.usageLimits.windows.filter(
-      (window) => window.usedPercent >= 100 && windowLimitsModel(window, model),
+      (window) =>
+        window.usedPercent >= 100 &&
+        windowLimitsModel(window, accountModel) &&
+        usageWindowAppliesToModel(account.driver, window, accountModel),
     );
     if (spent.length === 0) return null;
     const resets = spent.map((window) => Date.parse(window.resetsAt ?? ""));

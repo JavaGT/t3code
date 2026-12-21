@@ -82,7 +82,7 @@ export const ProviderIcon = memo(function ProviderIcon(props: {
       />
     );
   }
-  const icon = providerIcons[props.driver];
+  const icon = Object.hasOwn(providerIcons, props.driver) ? providerIcons[props.driver] : undefined;
   if (icon === undefined) {
     return <Icon name="cpu" size={props.size} color={theme.secondary} opacity={props.opacity} />;
   }

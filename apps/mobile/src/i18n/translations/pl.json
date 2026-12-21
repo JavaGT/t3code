@@ -11400,12 +11400,7 @@
   "8d4299c18369f2e4": "To konto nie ma limitów subskrypcji.",
   "b44af9ec1c794684": "Nie udało się odczytać limitów.",
   "7f885e0e9626b3d2": "Brak zgłoszonych limitów.",
-  "0c6e1cc420310b66": [
-    ["source"],
-    ": brak kont Codex, Claude lub Grok. Pominięto ",
-    ["providers"],
-    "."
-  ],
+  "b64fef60920a2feb": [["source"], ": brak czytelnych kont. Pominięto ", ["providers"], "."],
   "ae26cde57e70ff51": [["source"], ": Brak zgłoszonych kont."],
   "b8b564f4038a8c82": [["days"], " d. ", ["hours"], " godz."],
   "f721d8b0131c9d36": [["label"], " · pozostało ", ["count"], " · wygasa za ", ["expires"]],

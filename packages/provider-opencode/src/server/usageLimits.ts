@@ -1,6 +1,5 @@
 import * as NodeSqlite from "node:sqlite";
 
-import type { ServerProviderUsageWindow } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -15,11 +14,11 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import {
-  clampPercent,
   makeUnavailableUsageLimits,
   makeUsageLimits,
 } from "@t3tools/provider-core/server/usageLimits";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { openCodeGoWindows, type OpenCodeGoMeter } from "./usageWindows.ts";
 
 const AuthFile = Schema.Struct({ "opencode-go": Schema.optionalKey(Schema.Unknown) });
 const ApiAuth = Schema.Struct({ type: Schema.Literal("api"), key: Schema.String });
@@ -36,10 +35,18 @@ const StoredKey = Schema.Struct({
 const decodeStoredKey = Schema.decodeOption(Schema.fromJsonString(StoredKey));
 const UsageWindow = Schema.Struct({
   percent: Schema.Finite,
-  resetsAt: Schema.DateTimeUtcFromString,
+  resetsAt: Schema.Union([Schema.DateTimeUtcFromString, Schema.Finite]),
+  limited: Schema.optionalKey(Schema.Boolean),
+  status: Schema.optionalKey(Schema.String),
 });
 const UsageResponse = Schema.Struct({
   usage: Schema.Struct({ rolling: UsageWindow, weekly: UsageWindow, monthly: UsageWindow }),
+});
+const toGoMeter = (meter: typeof UsageWindow.Type): OpenCodeGoMeter => ({
+  percent: meter.percent,
+  limited: meter.limited === true || meter.status === "rate-limited",
+  resetsAt:
+    typeof meter.resetsAt === "number" ? meter.resetsAt : DateTime.formatIso(meter.resetsAt),
 });
 
 // Select before decoding so an OAuth or self-hosted connection cannot fall
@@ -163,31 +170,11 @@ export const readOpenCodeGoUsageLimits = Effect.fn("readOpenCodeGoUsageLimits")(
     if (Option.isNone(decoded))
       return failed("T3 Code could not read the OpenCode Go usage response.");
     const body = decoded.value;
-    const windows: ServerProviderUsageWindow[] = [
-      {
-        id: "go_rolling",
-        kind: "session",
-        label: "Go session",
-        windowDurationMins: 5 * 60,
-        usedPercent: clampPercent(body.usage.rolling.percent),
-        resetsAt: DateTime.formatIso(body.usage.rolling.resetsAt),
-      },
-      {
-        id: "go_weekly",
-        kind: "weekly",
-        label: "Go weekly",
-        windowDurationMins: 7 * 24 * 60,
-        usedPercent: clampPercent(body.usage.weekly.percent),
-        resetsAt: DateTime.formatIso(body.usage.weekly.resetsAt),
-      },
-      {
-        id: "go_monthly",
-        kind: "monthly",
-        label: "Go monthly",
-        usedPercent: clampPercent(body.usage.monthly.percent),
-        resetsAt: DateTime.formatIso(body.usage.monthly.resetsAt),
-      },
-    ];
+    const windows = openCodeGoWindows({
+      rolling: toGoMeter(body.usage.rolling),
+      weekly: toGoMeter(body.usage.weekly),
+      monthly: toGoMeter(body.usage.monthly),
+    });
     const digest = yield* Digest.Digest;
     // Unkeyed hashes match across environments; random Go keys resist offline guessing.
     const credentialFingerprint = yield* digest
